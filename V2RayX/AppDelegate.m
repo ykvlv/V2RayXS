@@ -122,7 +122,7 @@ typedef struct {
 - (void)activateXrayTunLeaseAfterCoreSpawn:(NSDictionary*)xrayTunFDContext;
 - (void)reportHelperFailureMessage:(NSString*)message;
 - (BOOL)isUsingXrayTunMode;
-- (void)applyNonXrayNetworkMode;
+- (void)applyNonXrayNetworkModeThen:(void (^)(void))completion;
 - (void)stopEmbeddedTunSessionIfNeeded;
 - (BOOL)isUsingCustomJSONConfig;
 - (NSData*)runtimeCoreConfigData;
@@ -1432,7 +1432,7 @@ static int normalizedExitCodeFromWaitStatus(int status) {
     }
 }
 
-- (void)applyNonXrayNetworkMode {
+- (void)applyNonXrayNetworkModeThen:(void (^)(void))completion {
     NSArray* arguments = nil;
     if (proxyMode == manualMode) {
         arguments = @[@"-v"];
@@ -1469,16 +1469,15 @@ static int normalizedExitCodeFromWaitStatus(int status) {
     NSArray<NSString*>* serverDomains = [self tunServerDomains];
     dispatch_async(taskQueue, ^{
         HelperClient* client = self->helperClient;
-        BOOL shouldPreDisableProxy = (self.proxyMode == pacMode) || (self.proxyMode == tunMode && ![self isUsingXrayTunMode]);
-        if (shouldPreDisableProxy) {
-            NSString* action = self.proxyMode == pacMode ? @"disable system proxy before PAC refresh" : @"disable system proxy before enabling tun mode";
-            [client disableSystemProxyWithAction:action];
+        BOOL tun = self.proxyMode == tunMode;
+        if (self.proxyMode == pacMode) {
+            [client disableSystemProxyWithAction:@"disable system proxy before PAC refresh"];
         }
-        if (self.proxyMode == tunMode) {
-            if (![self syncTunWhitelistRoutes]) return;
+        NSDictionary* helperResponse = nil;
+        if (!tun || [self syncTunWhitelistRoutes]) {
+            appDebugLog(@"applyNonXrayNetworkMode running helper args=%@", [arguments componentsJoinedByString:@" "]);
+            helperResponse = tun ? [client startEmbeddedTunWithLocalPort:self->localPort serverDomains:serverDomains action:@"apply helper network settings"] : [client runJSONCommandWithArguments:arguments action:@"apply helper network settings"];
         }
-        appDebugLog(@"applyNonXrayNetworkMode running helper args=%@", [arguments componentsJoinedByString:@" "]);
-        NSDictionary* helperResponse = self.proxyMode == tunMode ? [client startEmbeddedTunWithLocalPort:self->localPort serverDomains:serverDomains action:@"apply helper network settings"] : [client runJSONCommandWithArguments:arguments action:@"apply helper network settings"];
         if ([helperResponse isKindOfClass:[NSDictionary class]]) {
             NSDictionary* statusPayload = [helperResponse[@"status"] isKindOfClass:[NSDictionary class]] ? helperResponse[@"status"] : helperResponse;
             [self updateTunRoutingSessionStatusFromPayload:statusPayload];
@@ -1486,6 +1485,7 @@ static int normalizedExitCodeFromWaitStatus(int status) {
                 [self updateMenus];
             });
         }
+        if (completion) dispatch_async(dispatch_get_main_queue(), completion);
     });
 }
 
@@ -2276,11 +2276,11 @@ static int normalizedExitCodeFromWaitStatus(int status) {
     }
 
     if (proxyState == true && plan.previousModeIsTun && !plan.nextModeIsTun) {
-        [self unloadV2ray];
-        [self stopTunRoutingSession];
         [self applyNonTunModeTransitionFrom:previousMode to:nextMode userInitiated:isUserInitiated sender:sender applyNetworkMode:NO];
-        [self coreConfigDidChange:self];
-        [self updateSystemProxy];
+        // The tunnel carries traffic until the next mode's proxy is on, then coreConfigDidChange stops it and restarts the core.
+        [self applyNonXrayNetworkModeThen:^{
+            if (self->proxyMode != tunMode) [self coreConfigDidChange:self];
+        }];
         return;
     }
 
@@ -2433,7 +2433,7 @@ static int normalizedExitCodeFromWaitStatus(int status) {
             });
         });
     } else {
-        [self applyNonXrayNetworkMode];
+        [self applyNonXrayNetworkModeThen:nil];
     }
     NSLog(@"system proxy state:%@,%ld",proxyState?@"on":@"off", (long)proxyMode);
 }

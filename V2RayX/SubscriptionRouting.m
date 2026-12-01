@@ -306,7 +306,7 @@ static NSString* sha256(NSData* data) {
     }
     if (!dnsTag) {
         dnsTag = @"__v2rayxs_dns__";
-        [outbounds addObject:@{@"tag": dnsTag, @"protocol": @"dns"}];
+        [outbounds addObject:[@{@"tag": dnsTag, @"protocol": @"dns"} mutableCopy]];
     }
     config[@"outbounds"] = outbounds;
 

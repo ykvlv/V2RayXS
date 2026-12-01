@@ -798,6 +798,17 @@ static NSDictionary* handleTunCommand(NSArray<NSString*>* arguments) {
     });
 }
 
+// Called once the tun routes are up: until then the system proxy keeps traffic in the core, and turning it off takes
+// seconds of networksetup calls. A proxy left on still points at the core, so a failure is only recorded.
+static void disableSystemProxyAfterTunRoutes(NSString* stage) {
+    NSString* proxyError = nil;
+    NSDictionary* proxyDiagnostics = nil;
+    if (applySystemProxyModeWithDiagnostics(@"off", nil, 0, 0, &proxyError, &proxyDiagnostics)) return;
+    NSString* message = @"Failed to disable the system proxy after enabling tun mode.";
+    if (proxyError.length > 0) message = [message stringByAppendingFormat:@" %@", proxyError];
+    daemonStateRecordLastError(@"proxy.disable_failed", stage, message, proxyDiagnostics);
+}
+
 static BOOL setupTunSession(int localProxyPort, NSArray<NSString*>* serverDomains, NSString** errorMessage) {
     if (!acquireTunSessionLock(errorMessage)) {
         return NO;
@@ -806,20 +817,6 @@ static BOOL setupTunSession(int localProxyPort, NSArray<NSString*>* serverDomain
         if (errorMessage != NULL) {
             *errorMessage = @"A tun session is already active.";
         }
-        releaseTunSessionLock();
-        return NO;
-    }
-    NSString* proxyError = nil;
-    NSDictionary* proxyDiagnostics = nil;
-    if (!applySystemProxyModeWithDiagnostics(@"off", nil, 0, 0, &proxyError, &proxyDiagnostics)) {
-        NSString* message = @"Failed to disable existing system proxy before enabling tun mode.";
-        if (proxyError.length > 0) {
-            message = [message stringByAppendingFormat:@" %@", proxyError];
-        }
-        if (errorMessage != NULL) {
-            *errorMessage = message;
-        }
-        daemonStateRecordLastError(@"proxy.disable_failed", @"embedded.disable_system_proxy", message, proxyDiagnostics);
         releaseTunSessionLock();
         return NO;
     }
@@ -859,6 +856,7 @@ static BOOL setupTunSession(int localProxyPort, NSArray<NSString*>* serverDomain
     backup[ROUTE_BACKUP_SESSION_OWNER_KEY] = SESSION_OWNER_HELPER;
     backup[ROUTE_BACKUP_CONTROL_PLANE_KEY] = CONTROL_PLANE_SOCKET;
     saveRouteBackup(backup);
+    disableSystemProxyAfterTunRoutes(@"embedded.disable_system_proxy");
     return YES;
 }
 
@@ -876,22 +874,6 @@ static BOOL activateAllocatedTunLease(NSString* tunName, NSArray<NSString*>* ser
     if (tunName == nil || tunName.length == 0) {
         if (errorMessage != NULL) {
             *errorMessage = @"Missing utun interface name.";
-        }
-        releaseTunSessionLock();
-        return NO;
-    }
-    NSString* proxyError = nil;
-    NSDictionary* proxyDiagnostics = nil;
-    if (!applySystemProxyModeWithDiagnostics(@"off", nil, 0, 0, &proxyError, &proxyDiagnostics)) {
-        NSString* message = @"Failed to disable existing system proxy before enabling tun mode.";
-        if (proxyError.length > 0) {
-            message = [message stringByAppendingFormat:@" %@", proxyError];
-        }
-        if (errorMessage != NULL) {
-            *errorMessage = message;
-        }
-        if (diagnosticsOut != NULL) {
-            *diagnosticsOut = proxyDiagnostics;
         }
         releaseTunSessionLock();
         return NO;
@@ -926,6 +908,7 @@ static BOOL activateAllocatedTunLease(NSString* tunName, NSArray<NSString*>* ser
     backup[ROUTE_BACKUP_SESSION_OWNER_KEY] = SESSION_OWNER_EXTERNAL;
     backup[ROUTE_BACKUP_CONTROL_PLANE_KEY] = CONTROL_PLANE_STATELESS;
     saveRouteBackup(backup);
+    disableSystemProxyAfterTunRoutes(@"external.disable_system_proxy");
     return YES;
 }
 

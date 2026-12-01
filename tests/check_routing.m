@@ -84,6 +84,7 @@ int main(int argc, const char* argv[]) {
 
         NSMutableDictionary* tun = [SubscriptionRouting runtimeConfigFromServerConfig:balanced];
         [SubscriptionRouting useFakeDNS:tun];
+        for (id outbound in tun[@"outbounds"]) require([outbound respondsToSelector:@selector(setObject:forKeyedSubscript:)], @"outbounds stay mutable, tun mode binds each to the interface");
         [SubscriptionRouting useFakeDNS:tun];
         require([tun[@"dns"][@"servers"] isEqual:@[@{@"address": @"fakedns", @"domains": @[@"regexp:.*"]}, @"1.1.1.1"]], @"FakeDNS answers apps, the config's resolver the core");
         require([tun[@"dns"][@"queryStrategy"] isEqual:@"UseIPv4"], @"no fake IPv6 in tun mode");
